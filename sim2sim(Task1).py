@@ -5,11 +5,11 @@ import numpy as np
 import torch
 from scipy.spatial.transform import Rotation as R
 
-# ---------------------------
+
 # ADDED PART 1: FK & Estimator helpers
 # Purpose: provide the linear-algebra utilities, FK evaluator, and SVD-based rigid transform estimator.
 # These functions are used to compute foot positions in the base frame (FK) and compute R,t from correspondences.
-# ---------------------------
+
 
 def make_transform_from_pos_quat(pos, quat):
     """Make 4x4 homogeneous transform from MuJoCo pos (3,) and quat (w,x,y,z)."""
@@ -72,11 +72,11 @@ def fk_chain(chain, joint_angles):
         T = T @ T_joint_to_child
     return T
 
-# ---------------------------
+
 # ADDED PART 2: Model-based kinematic-chain builder
 # Purpose: initialize per-leg chains (fixed transforms & joint axes) and get qpos indices and site ids.
 # This is run once after the MuJoCo model is loaded so FK uses cached static transforms only.
-# ---------------------------
+
 
 def build_leg_chain_from_model(m, joint_names, site_name):
     """
@@ -86,7 +86,7 @@ def build_leg_chain_from_model(m, joint_names, site_name):
     qpos_indices = []
     chain = []
 
-    # For each joint (in hierarchical order), get qpos index and the child body fixed transform
+    # For each joint in hierarchical order, get qpos index and the child body fixed transform
     for jn in joint_names:
         # joint id and qpos address
         try:
@@ -98,18 +98,16 @@ def build_leg_chain_from_model(m, joint_names, site_name):
         # child body id for this joint (MuJoCo stores child body id in jnt_bodyid)
         child_body_id = int(m.jnt_bodyid[jid])
 
-        # Try to read fixed body pose from model arrays (body_pos/body_quat).
-        # If these arrays don't exist in your binding, you may parse XML or hardcode offsets.
+        # Try to read fixed body pose from model arrays (body_pos/body_quat)
         try:
             body_pos = m.body_pos[child_body_id]   # (3,)
             body_quat = m.body_quat[child_body_id] # (4,) (w,x,y,z)
             T_parent_to_child = make_transform_from_pos_quat(body_pos, body_quat)
         except Exception:
-            # Fallback: identity (if your binding lacks arrays). For go2 we know many bodies have pos in XML;
-            # if fallback triggers, consider parsing XML or copying offsets manually.
+            # Fallback: identity (if your binding l. For go2 we know many bodies have pos in XML;
             T_parent_to_child = np.eye(4)
 
-        # joint axis (if available in model arrays)
+        # joint axis
         try:
             axis = np.array(m.jnt_axis[jid], dtype=np.float64)
         except Exception:
@@ -141,11 +139,9 @@ def build_leg_chain_from_model(m, joint_names, site_name):
 
     return {"qpos_indices": qpos_indices, "chain": chain, "site_id": int(sid)}
 
-# ---------------------------
 # ADDED PART 3: High-level estimator wrapper
-# Purpose: read joint angles from mjData (allowed), compute per-leg FK (local feet),
-# read global foot positions from d.site_xpos (world), and run SVD to get R,t.
-# ---------------------------
+# Purpose: read joint angles from mjData (allowed), compute per-leg FK (local feet)
+# read global foot positions from d.site_xpos (world), and run SVD to get R,t
 
 def estimate_base_pose_from_feet(d, leg_chains, leg_order=None, contact_mask=None):
     """
@@ -174,11 +170,11 @@ def estimate_base_pose_from_feet(d, leg_chains, leg_order=None, contact_mask=Non
         # read global foot position from mjData sites
         sid = info["site_id"]
         site_ids.append(sid)
-        Q_world.append(np.array(d.site_xpos[sid].copy()))
+        Q_world.append(np.array(d.site_xpos[sid].copy())) #access the global foot position from mj_data 
 
     P_local = np.vstack(P_local)
     Q_world = np.vstack(Q_world)
-    # apply contact mask if provided (you should only use feet in contact)
+    # apply contact mask  (should only use feet in contact)
     if contact_mask is not None:
         mask = np.asarray(contact_mask, dtype=bool)
         if mask.sum() < 3:
@@ -194,10 +190,7 @@ def estimate_base_pose_from_feet(d, leg_chains, leg_order=None, contact_mask=Non
     R_est, t_est = estimate_rigid_transform(P_local, Q_world)
     return R_est, t_est
 
-# ---------------------------
 # END of ADDED PARTS
-# ---------------------------
-
 
 def rotate_vector_by_quaternion(vector, quaternion):
     qw, qx, qy, qz = quaternion
@@ -277,11 +270,9 @@ if __name__ == "__main__":
     d = mujoco.MjData(m)
     m.opt.timestep = config["simulation_dt"]
 
-    # ---------------------------
     # ADDED PART 4: Build leg_chains and foot site ids (one-time initialization)
-    # Purpose: For each leg (FL,FR,RL,RR) create cached kinematic chain + qpos indices + site id.
-    # This avoids parsing XML or model arrays repeatedly during the loop.
-    # ---------------------------
+    # Purpose: For each leg (FL,FR,RL,RR) create cached kinematic chain + qpos indices + site id
+    # This avoids parsing XML or model arrays repeatedly during the loop
     legs = {
         "FL": ["FL_hip_joint", "FL_thigh_joint", "FL_calf_joint"],
         "FR": ["FR_hip_joint", "FR_thigh_joint", "FR_calf_joint"],
@@ -293,9 +284,7 @@ if __name__ == "__main__":
     for leg in leg_order:
         site_name = f"{leg}_foot"
         leg_chains[leg] = build_leg_chain_from_model(m, legs[leg], site_name)
-    # ---------------------------
     # END ADDED PART 4
-    # ---------------------------
 
     viewer = mujoco.viewer.launch_passive(m, d)
     policy = torch.jit.load(policy_path)
@@ -339,27 +328,20 @@ if __name__ == "__main__":
             obs[12+num_actions:12+2*num_actions] = mujoco2isaac(dqj)
             obs[12+2*num_actions:12+3*num_actions] = mujoco2isaac(action)
 
-            # ---------------------------
             # ADDED PART 5: RUN THE POLICY (like before) but wrapped in no_grad for efficiency
             # Purpose: compute the next action from the policy using current observation vector.
-            # ---------------------------
             with torch.no_grad():
                 obs_tensor = torch.from_numpy(obs).unsqueeze(0).float()
                 action = policy(obs_tensor).detach().numpy().squeeze()
             action = isaac2mujoco(action)
             target_dof_pos = action * config["action_scale"] + default_angles
-            # ---------------------------
             # END ADDED PART 5
-            # ---------------------------
 
-            # ---------------------------
             # ADDED PART 6: Estimate base pose from foot correspondences
             # Purpose: compute the base rotation (R) and translation (t) in world frame
-            # using (1) local foot positions from FK (only using d.qpos joint angles inside FK),
-            # and (2) global foot positions read from d.site_xpos (world).
-            # We then print residuals for debug and compare t_est with the base site in mjData.
-            # ---------------------------
-            # NOTE: for robustness, only use contacting feet; here we use all feet as default.
+            # using (1) local foot positions from FK (only using d.qpos joint angles inside FK) and (2) global foot positions read from d.site_xpos (world)
+            # We then print residuals for debug and compare t_est with the base site in mjData
+            # NOTE: for robustness, only use contacting feet; here we use all feet as default
             contact_mask = [True, True, True, True]  # TODO: replace with real contact test to ignore swinging feet
             R_est, t_est = estimate_base_pose_from_feet(d, leg_chains, leg_order=leg_order, contact_mask=contact_mask)
             if R_est is not None:
@@ -385,9 +367,7 @@ if __name__ == "__main__":
                 print(f"[Estimator] t_est = {t_est}, base_site_truth = {d.site_xpos[base_site_id]}")
             else:
                 print("[Estimator] Not enough feet to estimate base pose (need >=3 contacting feet).")
-            # ---------------------------
             # END ADDED PART 6
-            # ---------------------------
 
         viewer.sync()
         time_until_next_step = m.opt.timestep - (time.time() - step_start)
