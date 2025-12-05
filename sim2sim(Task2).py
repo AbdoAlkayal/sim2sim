@@ -5,11 +5,9 @@ import numpy as np
 import torch
 from scipy.spatial.transform import Rotation as R
 
-# ---------------------------
 # ADDED PART 1: FK & Estimator helpers
 # Purpose: provide the linear-algebra utilities, FK evaluator, and SVD-based rigid transform estimator.
 # These functions are used to compute foot positions in the base frame (FK) and compute R,t from correspondences.
-# ---------------------------
 
 def make_transform_from_pos_quat(pos, quat):
     """Make 4x4 homogeneous transform from MuJoCo pos (3,) and quat (w,x,y,z)."""
@@ -72,11 +70,9 @@ def fk_chain(chain, joint_angles):
         T = T @ T_joint_to_child
     return T
 
-# ---------------------------
 # ADDED PART 2: Model-based kinematic-chain builder
 # Purpose: initialize per-leg chains (fixed transforms & joint axes) and get qpos indices and site ids.
 # This is run once after the MuJoCo model is loaded so FK uses cached static transforms only.
-# ---------------------------
 
 def build_leg_chain_from_model(m, joint_names, site_name):
     """
@@ -86,7 +82,7 @@ def build_leg_chain_from_model(m, joint_names, site_name):
     qpos_indices = []
     chain = []
 
-    # For each joint (in hierarchical order), get qpos index and the child body fixed transform
+    # For each joint in hierarchical order, get qpos index and the child body fixed transform
     for jn in joint_names:
         # joint id and qpos address
         try:
@@ -141,11 +137,9 @@ def build_leg_chain_from_model(m, joint_names, site_name):
 
     return {"qpos_indices": qpos_indices, "chain": chain, "site_id": int(sid)}
 
-# ---------------------------
 # ADDED PART 3: High-level estimator wrapper
 # Purpose: read joint angles from mjData (allowed), compute per-leg FK (local feet),
 # read global foot positions from d.site_xpos (world), and run SVD to get R,t.
-# ---------------------------
 
 def estimate_base_pose_from_feet(d, leg_chains, leg_order=None, contact_mask=None):
     """
@@ -194,14 +188,13 @@ def estimate_base_pose_from_feet(d, leg_chains, leg_order=None, contact_mask=Non
     R_est, t_est = estimate_rigid_transform(P_local, Q_world)
     return R_est, t_est
 
-# ---------------------------
 # ADDED PART 4: Second-task helpers (sensor mapping & Jacobian FK)
 # Purpose: implement all helpers required by the second task:
 #   - map sensors (jointpos, jointvel, gyro) to sensor indices,
 #   - an FK routine that also returns joint origins and joint axes in base frame (used to compute Jacobian),
 #   - routines to compute per-leg Jacobian and per-leg base-velocity measurement per Eq.(3).
 # NOTE: These functions use only sensor outputs (d.sensordata) at runtime.
-# ---------------------------
+# -------------------------
 
 def get_sensor_index(m, name):
     """Return sensor id for a given sensor name (works with bytes or str API)."""
@@ -251,9 +244,7 @@ def compute_leg_jacobian(p_local, origins, axes):
         J[:, j] = np.cross(axes[j], (p_local - origins[j]))
     return J
 
-# ---------------------------
 # END ADDED PART 4
-# ---------------------------
 
 def rotate_vector_by_quaternion(vector, quaternion):
     qw, qx, qy, qz = quaternion
@@ -333,11 +324,9 @@ if __name__ == "__main__":
     d = mujoco.MjData(m)
     m.opt.timestep = config["simulation_dt"]
 
-    # ---------------------------
     # ADDED PART 5: Build leg_chains and foot site ids (one-time initialization)
     # Purpose: For each leg (FL,FR,RL,RR) create cached kinematic chain + qpos indices + site id.
     # This avoids parsing XML or model arrays repeatedly during the loop.
-    # ---------------------------
     legs = {
         "FL": ["FL_hip_joint", "FL_thigh_joint", "FL_calf_joint"],
         "FR": ["FR_hip_joint", "FR_thigh_joint", "FR_calf_joint"],
@@ -349,15 +338,12 @@ if __name__ == "__main__":
     for leg in leg_order:
         site_name = f"{leg}_foot"
         leg_chains[leg] = build_leg_chain_from_model(m, legs[leg], site_name)
-    # ---------------------------
     # END ADDED PART 5
-    # ---------------------------
 
-    # ---------------------------
     # ADDED PART 6: Second-task sensor mapping initialization
     # Purpose: map sensor names to sensor indices so we can read joint position & velocity sensors and IMU gyro
     # at runtime using only d.sensordata (sensor-only rule).
-    # ---------------------------
+    # ------------------------
     jointpos_sensor_names = [
         "abduction_front_left_pos", "hip_front_left_pos", "knee_front_left_pos",
         "abduction_front_right_pos", "hip_front_right_pos", "knee_front_right_pos",
@@ -385,9 +371,7 @@ if __name__ == "__main__":
         "RL": [6, 7, 8],
         "RR": [9, 10, 11]
     }
-    # ---------------------------
     # END ADDED PART 6
-    # ---------------------------
 
     viewer = mujoco.viewer.launch_passive(m, d)
     policy = torch.jit.load(policy_path)
@@ -440,17 +424,15 @@ if __name__ == "__main__":
                 action = policy(obs_tensor).detach().numpy().squeeze()
             action = isaac2mujoco(action)
             target_dof_pos = action * config["action_scale"] + default_angles
-            # ---------------------------
             # END ADDED PART 7
-            # ---------------------------
+            
 
-            # ---------------------------
+            
             # ADDED PART 8: First-task base pose estimator (unchanged)
             # Purpose: compute the base rotation (R) and translation (t) in world frame
             # using (1) local foot positions from FK (only using d.qpos joint angles inside FK),
             # and (2) global foot positions read from d.site_xpos (world).
-            # ---------------------------
-            contact_mask = [True, True, True, True]  # TODO: replace with real contact test to ignore swinging feet
+            contact_mask = [True, True, True, True]  # TO DO: replace with real contact test to ignore swinging feet
             R_est, t_est = estimate_base_pose_from_feet(d, leg_chains, leg_order=leg_order, contact_mask=contact_mask)
             if R_est is not None:
                 P_local = []
@@ -473,11 +455,8 @@ if __name__ == "__main__":
                 print(f"[Estimator] t_est = {t_est}, base_site_truth = {d.site_xpos[base_site_id]}")
             else:
                 print("[Estimator] Not enough feet to estimate base pose (need >=3 contacting feet).")
-            # ---------------------------
             # END ADDED PART 8
-            # ---------------------------
 
-            # ---------------------------
             # ADDED PART 9: Second-task implementation (runtime)
             # Purpose: estimate the robot local linear velocity xdot_b from joint-velocity sensors and IMU gyro,
             # using Eq.(3) and Eq.(4) in the paper:
@@ -537,7 +516,7 @@ if __name__ == "__main__":
                 # compute omega x p_local
                 omega_cross_p = np.cross(omega_b, p_local)
 
-                # Eq.(3): per-leg base-velocity measurement (in base frame)
+                # Eq(3): per-leg base-velocity measurement (in base frame)
                 alpha_l = 1.0 if is_stance else 0.0
                 xdot_l = - alpha_l * (Jdq - omega_cross_p)
                 per_leg_xdot.append(xdot_l)
@@ -553,7 +532,7 @@ if __name__ == "__main__":
                 xdot_b = np.zeros(3)
                 print("[SecondTask] no stance legs detected; xdot_b set to zero.")
 
-            # Optional: print per-leg diagnostics
+            # print per-leg diagnostics
             # print per-leg predicted foot vel norms and J*dq for debugging
             debug_info = []
             for i, leg in enumerate(leg_order):
@@ -567,9 +546,7 @@ if __name__ == "__main__":
                 Jdq = J @ dq_leg
                 debug_info.append((leg, float(np.linalg.norm(Jdq)), float(np.linalg.norm(dq_leg)), float(np.linalg.norm(p_local))))
             print("[SecondTask] per-leg (leg, |Jdq|, |dq|, |p_local|):", debug_info)
-            # ---------------------------
             # END ADDED PART 9
-            # ---------------------------
 
         viewer.sync()
         time_until_next_step = m.opt.timestep - (time.time() - step_start)
