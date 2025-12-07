@@ -4,6 +4,8 @@ import mujoco
 import numpy as np
 import torch
 from scipy.spatial.transform import Rotation as R
+from estimators.base_pose import BasePoseEstimator
+
 
 
 def rotate_vector_by_quaternion(vector, quaternion):
@@ -83,6 +85,21 @@ if __name__ == "__main__":
     m = mujoco.MjModel.from_xml_path(xml_path)
     d = mujoco.MjData(m)
     m.opt.timestep = config["simulation_dt"]
+    
+    # Task 1 integration: build per-leg chains and init BasePoseEstimator
+    # Purpose: create cached per-leg kinematic chains and estimator object.
+    legs = {
+        "FL": ["FL_hip_joint", "FL_thigh_joint", "FL_calf_joint"],
+        "FR": ["FR_hip_joint", "FR_thigh_joint", "FR_calf_joint"],
+        "RL": ["RL_hip_joint", "RL_thigh_joint", "RL_calf_joint"],
+        "RR": ["RR_hip_joint", "RR_thigh_joint", "RR_calf_joint"],
+    }
+    leg_order = ["FL", "FR", "RL", "RR"]
+
+    # instantiate estimator and build chains (one-time)
+    pose_est = BasePoseEstimator(model=m)
+    pose_est.build_leg_chains(m, legs, leg_order)
+    # End Task 1 init
 
     viewer = mujoco.viewer.launch_passive(m, d)
     policy = torch.jit.load(policy_path)
@@ -130,6 +147,34 @@ if __name__ == "__main__":
             action = policy(obs_tensor).detach().numpy().squeeze()
             action = isaac2mujoco(action)
             target_dof_pos = action * config["action_scale"] + default_angles
+
+            # Task 1 runtime estimator call
+            # Purpose: estimate base rotation R and translation t using FK local foot positions and world foot positions from d.site_xpos.
+            contact_mask = [True, True, True, True]   # replace with real contact logic later
+            R_est, t_est = pose_est.estimate(d, leg_order=leg_order, contact_mask=contact_mask)
+            if R_est is not None:
+                # compute residuals for debug
+                P_local = []
+                Q_world = []
+                for leg in leg_order:
+                    info = pose_est.leg_chains[leg]
+                    joint_angles = [float(d.qpos[idx]) for idx in info["qpos_indices"]]
+                    Tbf = pose_est.fk_chain(info["chain"], joint_angles)
+                    P_local.append(Tbf[:3, 3])
+                    Q_world.append(np.array(d.site_xpos[info["site_id"]].copy()))
+                P_local = np.vstack(P_local)
+                Q_world = np.vstack(Q_world)
+                Q_pred = (R_est @ P_local.T).T + t_est
+                residuals = np.linalg.norm(Q_world - Q_pred, axis=1)
+                print(f"[Task1] residuals per foot (m): {residuals}, RMS: {np.sqrt(np.mean(residuals**2)):.6f}")
+                try:
+                    base_site_id = m.site_name2id(b"base")
+                except Exception:
+                    base_site_id = m.site_name2id("base")
+                print(f"[Task1] t_est = {t_est}, base_site_truth = {d.site_xpos[base_site_id]}")
+            else:
+                print("[Task1] Not enough feet to estimate base pose (need >=3 contacting feet).")
+            # End Task 1 runtime block
 
         viewer.sync()
         time_until_next_step = m.opt.timestep - (time.time() - step_start)
