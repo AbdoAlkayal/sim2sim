@@ -5,6 +5,7 @@ import numpy as np
 import torch
 from scipy.spatial.transform import Rotation as R
 from estimators.base_pose import BasePoseEstimator
+from estimators.base_velocity import BaseVelocityEstimator
 
 
 
@@ -58,6 +59,16 @@ def isaac2mujoco(inputs):
 def mujoco2isaac(inputs):
     return inputs.reshape([4, 3]).T.flatten()
 
+def get_sensor_index(m, name):
+    """
+    Helper to map sensor name to sensor id (works with bytes/str API).
+    We use this at initialization only.
+    """
+    try:
+        return int(m.sensor_name2id(name.encode()))
+    except Exception:
+        return int(m.sensor_name2id(name))
+
 
 if __name__ == "__main__":
     config = {
@@ -85,7 +96,7 @@ if __name__ == "__main__":
     m = mujoco.MjModel.from_xml_path(xml_path)
     d = mujoco.MjData(m)
     m.opt.timestep = config["simulation_dt"]
-    
+
     # Task 1 integration: build per-leg chains and init BasePoseEstimator
     # Purpose: create cached per-leg kinematic chains and estimator object.
     legs = {
@@ -100,6 +111,44 @@ if __name__ == "__main__":
     pose_est = BasePoseEstimator(model=m)
     pose_est.build_leg_chains(m, legs, leg_order)
     # End Task 1 init
+
+    # Task 2 init: build/prepare BaseVelocityEstimator and sensor mappings
+    # Purpose: initialize estimator that uses only d.sensordata at runtime.
+    vel_est = BaseVelocityEstimator(base_pose_builder=pose_est)
+    # Reuse the same leg_chains cached by pose_est (vel_est will reference them)
+    vel_est.leg_chains = pose_est.leg_chains
+
+    # Sensor names defined in your XML (must match exactly)
+    jointpos_sensor_names = [
+        "abduction_front_left_pos", "hip_front_left_pos", "knee_front_left_pos",
+        "abduction_front_right_pos", "hip_front_right_pos", "knee_front_right_pos",
+        "abduction_hind_left_pos", "hip_hind_left_pos", "knee_hind_left_pos",
+        "abduction_hind_right_pos", "hip_hind_right_pos", "knee_hind_right_pos"
+    ]
+    jointvel_sensor_names = [
+        "abduction_front_left_vel", "hip_front_left_vel", "knee_front_left_vel",
+        "abduction_front_right_vel", "hip_front_right_vel", "knee_front_right_vel",
+        "abduction_hind_left_vel", "hip_hind_left_vel", "knee_hind_left_vel",
+        "abduction_hind_right_vel", "hip_hind_right_vel", "knee_hind_right_vel"
+    ]
+
+    # Map names -> sensor ids (this runs once; runtime uses d.sensordata only)
+    jointpos_sids = [get_sensor_index(m, n) for n in jointpos_sensor_names]
+    jointvel_sids = [get_sensor_index(m, n) for n in jointvel_sensor_names]
+    # IMU gyro sensor name in your XML (expected "gyro")
+    try:
+        gyro_sid = get_sensor_index(m, "gyro")
+    except Exception:
+        gyro_sid = None
+
+    # mapping leg -> indices within 12-length sensor arrays
+    leg_joint_sensor_idx = {
+        "FL": [0, 1, 2],
+        "FR": [3, 4, 5],
+        "RL": [6, 7, 8],
+        "RR": [9, 10, 11]
+    }
+    # End Task 2 init
 
     viewer = mujoco.viewer.launch_passive(m, d)
     policy = torch.jit.load(policy_path)
@@ -175,6 +224,29 @@ if __name__ == "__main__":
             else:
                 print("[Task1] Not enough feet to estimate base pose (need >=3 contacting feet).")
             # End Task 1 runtime block
+
+            # Task 2 runtime estimator call
+            # Purpose: estimate base local linear velocity xdot_b using only d.sensordata (no d.qpos/d.qvel/d.contact).
+            # Implements Eq(3) from the paper: xdot_l = -alpha_l * (J*qdot - omega x p)
+            try:
+                # Call BaseVelocityEstimator.estimate_from_sensors
+                xdot_b, per_leg_xdot, stance_flags, debug = vel_est.estimate_from_sensors(
+                    d=d,
+                    jointpos_sids=jointpos_sids,
+                    jointvel_sids=jointvel_sids,
+                    gyro_sid=gyro_sid,
+                    leg_order=leg_order,
+                    leg_joint_sensor_idx=leg_joint_sensor_idx,
+                    jdq_thresh=0.06,
+                    jointvel_thresh=0.6
+                )
+                print(f"[Task2] stance_flags={stance_flags}, estimated xdot_b (base frame) = {xdot_b}")
+                # debug printing
+                print("[Task2] debug Jdq norms:", debug["Jdq_norm"])
+            except Exception as e:
+                # If sensordata not available / mapping failed, print error; estimator needs proper sensors in XML.
+                print("[Task2] estimator error (sensor read/build):", e)
+            # End Task 2 runtime block
 
         viewer.sync()
         time_until_next_step = m.opt.timestep - (time.time() - step_start)
